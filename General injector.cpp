@@ -5,17 +5,52 @@
 #include "General injector.h"
 
 #define MAX_LOADSTRING 100
+#define CONFIG_FILE L"injector_config.ini"
+#define MAX_PRESET_NAME 256
 
 // Global Variables:
 HINSTANCE hInst;                                // current instance
 WCHAR szTitle[MAX_LOADSTRING];                  // The title bar text
 WCHAR szWindowClass[MAX_LOADSTRING];            // the main window class name
 
+// UI Controls
+HWND hProcessList;
+HWND hDllPath;
+HWND hBrowseDllBtn;
+HWND hInjectBtn;
+HWND hSavePresetBtn;
+HWND hLoadPresetBtn;
+HWND hPresetList;
+HWND hDeletePresetBtn;
+HWND hRefreshBtn;
+HWND hAutoInjectCheck;
+
+// Config structure
+struct InjectorPreset {
+    std::wstring name;
+    std::wstring processName;
+    std::wstring dllName;
+};
+
+std::vector<InjectorPreset> presets;
+
 // Forward declarations of functions included in this code module:
 ATOM                MyRegisterClass(HINSTANCE hInstance);
 BOOL                InitInstance(HINSTANCE, int);
 LRESULT CALLBACK    WndProc(HWND, UINT, WPARAM, LPARAM);
 INT_PTR CALLBACK    About(HWND, UINT, WPARAM, LPARAM);
+void                CreateControls(HWND hWnd);
+void                RefreshProcessList();
+void                BrowseDll();
+void                InjectDll();
+void                SavePreset();
+void                LoadPreset();
+void                DeletePreset();
+void                LoadPresetsFromFile();
+void                SavePresetsToFile();
+DWORD               GetProcessIdByName(const WCHAR* processName);
+BOOL                InjectDllIntoProcess(DWORD processId, const WCHAR* dllPath);
+void                AutoInjectOnStartup();
 
 int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
                      _In_opt_ HINSTANCE hPrevInstance,
@@ -98,7 +133,7 @@ BOOL InitInstance(HINSTANCE hInstance, int nCmdShow)
    hInst = hInstance; // Store instance handle in our global variable
 
    HWND hWnd = CreateWindowW(szWindowClass, szTitle, WS_OVERLAPPEDWINDOW,
-      CW_USEDEFAULT, 0, CW_USEDEFAULT, 0, nullptr, nullptr, hInstance, nullptr);
+      CW_USEDEFAULT, 0, 600, 550, nullptr, nullptr, hInstance, nullptr);
 
    if (!hWnd)
    {
@@ -125,6 +160,12 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
     switch (message)
     {
+    case WM_CREATE:
+        CreateControls(hWnd);
+        LoadPresetsFromFile();
+        RefreshProcessList();
+        AutoInjectOnStartup();
+        break;
     case WM_COMMAND:
         {
             int wmId = LOWORD(wParam);
@@ -136,6 +177,24 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 break;
             case IDM_EXIT:
                 DestroyWindow(hWnd);
+                break;
+            case IDC_BROWSE_DLL:
+                BrowseDll();
+                break;
+            case IDC_INJECT_BTN:
+                InjectDll();
+                break;
+            case IDC_REFRESH_PROCESSES:
+                RefreshProcessList();
+                break;
+            case IDC_SAVE_PRESET_BTN:
+                SavePreset();
+                break;
+            case IDC_LOAD_PRESET_BTN:
+                LoadPreset();
+                break;
+            case IDC_DELETE_PRESET_BTN:
+                DeletePreset();
                 break;
             default:
                 return DefWindowProc(hWnd, message, wParam, lParam);
@@ -177,4 +236,532 @@ INT_PTR CALLBACK About(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
         break;
     }
     return (INT_PTR)FALSE;
+}
+
+// Create all UI controls
+void CreateControls(HWND hWnd)
+{
+    // Process list label and listbox
+    CreateWindowW(L"STATIC", L"Running Processes:", WS_VISIBLE | WS_CHILD,
+        10, 10, 200, 20, hWnd, NULL, hInst, NULL);
+    
+    hProcessList = CreateWindowW(L"LISTBOX", NULL, 
+        WS_VISIBLE | WS_CHILD | WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_SORT,
+        10, 35, 560, 150, hWnd, (HMENU)IDC_PROCESS_LIST, hInst, NULL);
+
+    // Refresh processes button
+    hRefreshBtn = CreateWindowW(L"BUTTON", L"Refresh Processes",
+        WS_VISIBLE | WS_CHILD | BS_PUSHBUTTON,
+        10, 195, 150, 30, hWnd, (HMENU)IDC_REFRESH_PROCESSES, hInst, NULL);
+
+    // DLL path label and edit control
+    CreateWindowW(L"STATIC", L"DLL Path (or DLL name in same directory):", 
+        WS_VISIBLE | WS_CHILD,
+        10, 235, 300, 20, hWnd, NULL, hInst, NULL);
+    
+    hDllPath = CreateWindowW(L"EDIT", L"", 
+        WS_VISIBLE | WS_CHILD | WS_BORDER | ES_AUTOHSCROLL,
+        10, 260, 450, 25, hWnd, (HMENU)IDC_DLL_PATH, hInst, NULL);
+
+    // Browse button
+    hBrowseDllBtn = CreateWindowW(L"BUTTON", L"Browse...",
+        WS_VISIBLE | WS_CHILD | BS_PUSHBUTTON,
+        470, 260, 100, 25, hWnd, (HMENU)IDC_BROWSE_DLL, hInst, NULL);
+
+    // Inject button
+    hInjectBtn = CreateWindowW(L"BUTTON", L"Inject DLL",
+        WS_VISIBLE | WS_CHILD | BS_PUSHBUTTON,
+        10, 295, 150, 35, hWnd, (HMENU)IDC_INJECT_BTN, hInst, NULL);
+
+    // Auto-inject checkbox
+    hAutoInjectCheck = CreateWindowW(L"BUTTON", L"Auto-inject on startup",
+        WS_VISIBLE | WS_CHILD | BS_AUTOCHECKBOX,
+        170, 300, 200, 25, hWnd, (HMENU)IDC_AUTO_INJECT, hInst, NULL);
+
+    // Preset management section
+    CreateWindowW(L"STATIC", L"Saved Presets:", WS_VISIBLE | WS_CHILD,
+        10, 345, 150, 20, hWnd, NULL, hInst, NULL);
+
+    hPresetList = CreateWindowW(L"LISTBOX", NULL,
+        WS_VISIBLE | WS_CHILD | WS_BORDER | WS_VSCROLL | LBS_NOTIFY,
+        10, 370, 560, 80, hWnd, (HMENU)IDC_PRESET_LIST, hInst, NULL);
+
+    // Preset buttons
+    hSavePresetBtn = CreateWindowW(L"BUTTON", L"Save Preset",
+        WS_VISIBLE | WS_CHILD | BS_PUSHBUTTON,
+        10, 460, 120, 30, hWnd, (HMENU)IDC_SAVE_PRESET_BTN, hInst, NULL);
+
+    hLoadPresetBtn = CreateWindowW(L"BUTTON", L"Load Preset",
+        WS_VISIBLE | WS_CHILD | BS_PUSHBUTTON,
+        140, 460, 120, 30, hWnd, (HMENU)IDC_LOAD_PRESET_BTN, hInst, NULL);
+
+    hDeletePresetBtn = CreateWindowW(L"BUTTON", L"Delete Preset",
+        WS_VISIBLE | WS_CHILD | BS_PUSHBUTTON,
+        270, 460, 120, 30, hWnd, (HMENU)IDC_DELETE_PRESET_BTN, hInst, NULL);
+
+    // Set default font for all controls
+    HFONT hFont = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+    SendMessage(hProcessList, WM_SETFONT, (WPARAM)hFont, TRUE);
+    SendMessage(hDllPath, WM_SETFONT, (WPARAM)hFont, TRUE);
+    SendMessage(hBrowseDllBtn, WM_SETFONT, (WPARAM)hFont, TRUE);
+    SendMessage(hInjectBtn, WM_SETFONT, (WPARAM)hFont, TRUE);
+    SendMessage(hRefreshBtn, WM_SETFONT, (WPARAM)hFont, TRUE);
+    SendMessage(hSavePresetBtn, WM_SETFONT, (WPARAM)hFont, TRUE);
+    SendMessage(hLoadPresetBtn, WM_SETFONT, (WPARAM)hFont, TRUE);
+    SendMessage(hDeletePresetBtn, WM_SETFONT, (WPARAM)hFont, TRUE);
+    SendMessage(hPresetList, WM_SETFONT, (WPARAM)hFont, TRUE);
+    SendMessage(hAutoInjectCheck, WM_SETFONT, (WPARAM)hFont, TRUE);
+}
+
+// Refresh the process list
+void RefreshProcessList()
+{
+    SendMessage(hProcessList, LB_RESETCONTENT, 0, 0);
+
+    HANDLE hSnapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (hSnapshot == INVALID_HANDLE_VALUE)
+        return;
+
+    PROCESSENTRY32W pe32;
+    pe32.dwSize = sizeof(PROCESSENTRY32W);
+
+    if (Process32FirstW(hSnapshot, &pe32))
+    {
+        do
+        {
+            WCHAR processInfo[512];
+            swprintf_s(processInfo, L"%s (PID: %lu)", pe32.szExeFile, pe32.th32ProcessID);
+            SendMessageW(hProcessList, LB_ADDSTRING, 0, (LPARAM)processInfo);
+        } while (Process32NextW(hSnapshot, &pe32));
+    }
+
+    CloseHandle(hSnapshot);
+}
+
+// Browse for DLL file
+void BrowseDll()
+{
+    OPENFILENAMEW ofn = { 0 };
+    WCHAR szFile[MAX_PATH] = { 0 };
+
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = GetParent(hBrowseDllBtn);
+    ofn.lpstrFile = szFile;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrFilter = L"DLL Files (*.dll)\0*.dll\0All Files (*.*)\0*.*\0";
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFileTitle = NULL;
+    ofn.nMaxFileTitle = 0;
+    ofn.lpstrInitialDir = NULL;
+    ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST;
+
+    if (GetOpenFileNameW(&ofn))
+    {
+        SetWindowTextW(hDllPath, szFile);
+    }
+}
+
+// Get process ID by name
+DWORD GetProcessIdByName(const WCHAR* processName)
+{
+    DWORD processId = 0;
+    HANDLE hSnapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (hSnapshot == INVALID_HANDLE_VALUE)
+        return 0;
+
+    PROCESSENTRY32W pe32;
+    pe32.dwSize = sizeof(PROCESSENTRY32W);
+
+    if (Process32FirstW(hSnapshot, &pe32))
+    {
+        do
+        {
+            if (_wcsicmp(pe32.szExeFile, processName) == 0)
+            {
+                processId = pe32.th32ProcessID;
+                break;
+            }
+        } while (Process32NextW(hSnapshot, &pe32));
+    }
+
+    CloseHandle(hSnapshot);
+    return processId;
+}
+
+// Inject DLL into process
+BOOL InjectDllIntoProcess(DWORD processId, const WCHAR* dllPath)
+{
+    // Open the target process
+    HANDLE hProcess = OpenProcess(PROCESS_ALL_ACCESS, FALSE, processId);
+    if (!hProcess)
+    {
+        return FALSE;
+    }
+
+    // Get full path of DLL
+    WCHAR fullPath[MAX_PATH];
+    if (!GetFullPathNameW(dllPath, MAX_PATH, fullPath, NULL))
+    {
+        CloseHandle(hProcess);
+        return FALSE;
+    }
+
+    // Allocate memory in target process
+    SIZE_T pathSize = (wcslen(fullPath) + 1) * sizeof(WCHAR);
+    LPVOID pRemotePath = VirtualAllocEx(hProcess, NULL, pathSize, 
+        MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    
+    if (!pRemotePath)
+    {
+        CloseHandle(hProcess);
+        return FALSE;
+    }
+
+    // Write DLL path to target process memory
+    if (!WriteProcessMemory(hProcess, pRemotePath, fullPath, pathSize, NULL))
+    {
+        VirtualFreeEx(hProcess, pRemotePath, 0, MEM_RELEASE);
+        CloseHandle(hProcess);
+        return FALSE;
+    }
+
+    // Get address of LoadLibraryW
+    HMODULE hKernel32 = GetModuleHandleW(L"kernel32.dll");
+    LPVOID pLoadLibraryW = (LPVOID)GetProcAddress(hKernel32, "LoadLibraryW");
+
+    if (!pLoadLibraryW)
+    {
+        VirtualFreeEx(hProcess, pRemotePath, 0, MEM_RELEASE);
+        CloseHandle(hProcess);
+        return FALSE;
+    }
+
+    // Create remote thread to load DLL
+    HANDLE hThread = CreateRemoteThread(hProcess, NULL, 0,
+        (LPTHREAD_START_ROUTINE)pLoadLibraryW, pRemotePath, 0, NULL);
+
+    if (!hThread)
+    {
+        VirtualFreeEx(hProcess, pRemotePath, 0, MEM_RELEASE);
+        CloseHandle(hProcess);
+        return FALSE;
+    }
+
+    // Wait for thread to complete
+    WaitForSingleObject(hThread, INFINITE);
+
+    // Cleanup
+    CloseHandle(hThread);
+    VirtualFreeEx(hProcess, pRemotePath, 0, MEM_RELEASE);
+    CloseHandle(hProcess);
+
+    return TRUE;
+}
+
+// Inject DLL button handler
+void InjectDll()
+{
+    // Get selected process
+    int selIndex = (int)SendMessage(hProcessList, LB_GETCURSEL, 0, 0);
+    if (selIndex == LB_ERR)
+    {
+        MessageBoxW(NULL, L"Please select a process first.", L"Error", MB_OK | MB_ICONERROR);
+        return;
+    }
+
+    WCHAR processText[512];
+    SendMessageW(hProcessList, LB_GETTEXT, selIndex, (LPARAM)processText);
+
+    // Extract process name (before " (PID:")
+    WCHAR processName[256] = { 0 };
+    WCHAR* pidPos = wcsstr(processText, L" (PID:");
+    if (pidPos)
+    {
+        size_t len = pidPos - processText;
+        wcsncpy_s(processName, processText, len);
+    }
+    else
+    {
+        wcscpy_s(processName, processText);
+    }
+
+    // Get DLL path
+    WCHAR dllPath[MAX_PATH];
+    GetWindowTextW(hDllPath, dllPath, MAX_PATH);
+
+    if (wcslen(dllPath) == 0)
+    {
+        MessageBoxW(NULL, L"Please enter a DLL path.", L"Error", MB_OK | MB_ICONERROR);
+        return;
+    }
+
+    // Check if DLL path is just a filename (not a full path)
+    WCHAR fullDllPath[MAX_PATH];
+    if (PathIsRelativeW(dllPath))
+    {
+        // Get current directory
+        WCHAR exePath[MAX_PATH];
+        GetModuleFileNameW(NULL, exePath, MAX_PATH);
+        PathRemoveFileSpecW(exePath);
+        PathCombineW(fullDllPath, exePath, dllPath);
+    }
+    else
+    {
+        wcscpy_s(fullDllPath, dllPath);
+    }
+
+    // Check if DLL exists
+    if (!PathFileExistsW(fullDllPath))
+    {
+        WCHAR errorMsg[512];
+        swprintf_s(errorMsg, L"DLL file not found: %s", fullDllPath);
+        MessageBoxW(NULL, errorMsg, L"Error", MB_OK | MB_ICONERROR);
+        return;
+    }
+
+    // Get process ID
+    DWORD processId = GetProcessIdByName(processName);
+    if (processId == 0)
+    {
+        MessageBoxW(NULL, L"Failed to find process.", L"Error", MB_OK | MB_ICONERROR);
+        return;
+    }
+
+    // Inject DLL
+    if (InjectDllIntoProcess(processId, fullDllPath))
+    {
+        WCHAR successMsg[512];
+        swprintf_s(successMsg, L"Successfully injected %s into %s!", dllPath, processName);
+        MessageBoxW(NULL, successMsg, L"Success", MB_OK | MB_ICONINFORMATION);
+    }
+    else
+    {
+        MessageBoxW(NULL, L"Failed to inject DLL. Make sure you have sufficient privileges.", 
+            L"Error", MB_OK | MB_ICONERROR);
+    }
+}
+
+// Save preset
+void SavePreset()
+{
+    // Get selected process
+    int selIndex = (int)SendMessage(hProcessList, LB_GETCURSEL, 0, 0);
+    if (selIndex == LB_ERR)
+    {
+        MessageBoxW(NULL, L"Please select a process first.", L"Error", MB_OK | MB_ICONERROR);
+        return;
+    }
+
+    WCHAR processText[512];
+    SendMessageW(hProcessList, LB_GETTEXT, selIndex, (LPARAM)processText);
+
+    // Extract process name
+    WCHAR processName[256] = { 0 };
+    WCHAR* pidPos = wcsstr(processText, L" (PID:");
+    if (pidPos)
+    {
+        size_t len = pidPos - processText;
+        wcsncpy_s(processName, processText, len);
+    }
+    else
+    {
+        wcscpy_s(processName, processText);
+    }
+
+    // Get DLL path
+    WCHAR dllPath[MAX_PATH];
+    GetWindowTextW(hDllPath, dllPath, MAX_PATH);
+
+    if (wcslen(dllPath) == 0)
+    {
+        MessageBoxW(NULL, L"Please enter a DLL path.", L"Error", MB_OK | MB_ICONERROR);
+        return;
+    }
+
+    // Get just the DLL filename (not full path) for storage
+    WCHAR dllName[MAX_PATH];
+    wcscpy_s(dllName, PathFindFileNameW(dllPath));
+
+    // Ask for preset name
+    WCHAR presetName[MAX_PRESET_NAME];
+    swprintf_s(presetName, L"%s + %s", processName, dllName);
+
+    InjectorPreset preset;
+    preset.name = presetName;
+    preset.processName = processName;
+    preset.dllName = dllName;
+
+    presets.push_back(preset);
+    SavePresetsToFile();
+
+    // Update preset list
+    SendMessageW(hPresetList, LB_ADDSTRING, 0, (LPARAM)presetName);
+
+    MessageBoxW(NULL, L"Preset saved successfully!", L"Success", MB_OK | MB_ICONINFORMATION);
+}
+
+// Load preset
+void LoadPreset()
+{
+    int selIndex = (int)SendMessage(hPresetList, LB_GETCURSEL, 0, 0);
+    if (selIndex == LB_ERR)
+    {
+        MessageBoxW(NULL, L"Please select a preset first.", L"Error", MB_OK | MB_ICONERROR);
+        return;
+    }
+
+    if (selIndex >= (int)presets.size())
+        return;
+
+    const InjectorPreset& preset = presets[selIndex];
+
+    // Set DLL path
+    SetWindowTextW(hDllPath, preset.dllName.c_str());
+
+    // Try to find and select the process in the list
+    int count = (int)SendMessage(hProcessList, LB_GETCOUNT, 0, 0);
+    for (int i = 0; i < count; i++)
+    {
+        WCHAR processText[512];
+        SendMessageW(hProcessList, LB_GETTEXT, i, (LPARAM)processText);
+
+        // Check if this process matches
+        if (wcsstr(processText, preset.processName.c_str()) == processText)
+        {
+            SendMessage(hProcessList, LB_SETCURSEL, i, 0);
+            MessageBoxW(NULL, L"Preset loaded! Click 'Inject DLL' to inject.", 
+                L"Success", MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+    }
+
+    MessageBoxW(NULL, L"Preset loaded, but target process is not currently running.", 
+        L"Warning", MB_OK | MB_ICONWARNING);
+}
+
+// Delete preset
+void DeletePreset()
+{
+    int selIndex = (int)SendMessage(hPresetList, LB_GETCURSEL, 0, 0);
+    if (selIndex == LB_ERR)
+    {
+        MessageBoxW(NULL, L"Please select a preset to delete.", L"Error", MB_OK | MB_ICONERROR);
+        return;
+    }
+
+    if (selIndex >= (int)presets.size())
+        return;
+
+    presets.erase(presets.begin() + selIndex);
+    SavePresetsToFile();
+
+    SendMessage(hPresetList, LB_DELETESTRING, selIndex, 0);
+
+    MessageBoxW(NULL, L"Preset deleted successfully!", L"Success", MB_OK | MB_ICONINFORMATION);
+}
+
+// Load presets from file
+void LoadPresetsFromFile()
+{
+    presets.clear();
+    SendMessage(hPresetList, LB_RESETCONTENT, 0, 0);
+
+    WCHAR configPath[MAX_PATH];
+    GetModuleFileNameW(NULL, configPath, MAX_PATH);
+    PathRemoveFileSpecW(configPath);
+    PathAppendW(configPath, CONFIG_FILE);
+
+    // Check if config file exists
+    if (!PathFileExistsW(configPath))
+        return;
+
+    // Read config file
+    WCHAR sectionNames[4096] = { 0 };
+    GetPrivateProfileSectionNamesW(sectionNames, 4096, configPath);
+
+    WCHAR* section = sectionNames;
+    while (*section)
+    {
+        InjectorPreset preset;
+        preset.name = section;
+
+        WCHAR value[MAX_PATH];
+        GetPrivateProfileStringW(section, L"ProcessName", L"", value, MAX_PATH, configPath);
+        preset.processName = value;
+
+        GetPrivateProfileStringW(section, L"DllName", L"", value, MAX_PATH, configPath);
+        preset.dllName = value;
+
+        if (!preset.processName.empty() && !preset.dllName.empty())
+        {
+            presets.push_back(preset);
+            SendMessageW(hPresetList, LB_ADDSTRING, 0, (LPARAM)preset.name.c_str());
+        }
+
+        section += wcslen(section) + 1;
+    }
+}
+
+// Save presets to file
+void SavePresetsToFile()
+{
+    WCHAR configPath[MAX_PATH];
+    GetModuleFileNameW(NULL, configPath, MAX_PATH);
+    PathRemoveFileSpecW(configPath);
+    PathAppendW(configPath, CONFIG_FILE);
+
+    // Delete existing file
+    DeleteFileW(configPath);
+
+    // Write all presets
+    for (const auto& preset : presets)
+    {
+        WritePrivateProfileStringW(preset.name.c_str(), L"ProcessName", 
+            preset.processName.c_str(), configPath);
+        WritePrivateProfileStringW(preset.name.c_str(), L"DllName", 
+            preset.dllName.c_str(), configPath);
+    }
+}
+
+// Auto-inject on startup
+void AutoInjectOnStartup()
+{
+    // Check if auto-inject is enabled
+    BOOL autoInject = (SendMessage(hAutoInjectCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    
+    // For initial startup, check if there are any presets
+    if (presets.empty())
+        return;
+
+    // If there's only one preset or auto-inject is checked, try to inject
+    if (autoInject && presets.size() > 0)
+    {
+        // Try the first preset
+        const InjectorPreset& preset = presets[0];
+        
+        // Try to find the process
+        DWORD processId = GetProcessIdByName(preset.processName.c_str());
+        if (processId != 0)
+        {
+            // Get full DLL path
+            WCHAR exePath[MAX_PATH];
+            GetModuleFileNameW(NULL, exePath, MAX_PATH);
+            PathRemoveFileSpecW(exePath);
+            
+            WCHAR fullDllPath[MAX_PATH];
+            PathCombineW(fullDllPath, exePath, preset.dllName.c_str());
+
+            // Check if DLL exists and inject
+            if (PathFileExistsW(fullDllPath))
+            {
+                if (InjectDllIntoProcess(processId, fullDllPath))
+                {
+                    WCHAR msg[512];
+                    swprintf_s(msg, L"Auto-injected %s into %s on startup!", 
+                        preset.dllName.c_str(), preset.processName.c_str());
+                    MessageBoxW(NULL, msg, L"Auto-Inject Success", MB_OK | MB_ICONINFORMATION);
+                }
+            }
+        }
+    }
 }
