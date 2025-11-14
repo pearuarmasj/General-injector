@@ -738,8 +738,8 @@ void LoadPresetsFromFile()
         return;
 
     // First load settings
-    WCHAR defaultName[512] = { 0 };
-    GetPrivateProfileStringW(L"Settings", L"DefaultPreset", L"", defaultName, 512, configPath);
+    WCHAR defaultName[MAX_PRESET_NAME] = { 0 };
+    GetPrivateProfileStringW(L"Settings", L"DefaultPreset", L"", defaultName, MAX_PRESET_NAME, configPath);
     if (wcslen(defaultName) > 0)
         gDefaultPresetName = defaultName;
 
