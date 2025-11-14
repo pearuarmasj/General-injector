@@ -222,7 +222,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                     {
                         SetDefaultPresetByIndex(selIndex);
                         SavePresetsToFile();
-                        MessageBoxW(NULL, L"Default preset set.", L"Info", MB_OK | MB_ICONINFORMATION);
+                        MessageBoxW(hWnd, L"Default preset set.", L"Info", MB_OK | MB_ICONINFORMATION);
                     }
                     return 0;
                 }
