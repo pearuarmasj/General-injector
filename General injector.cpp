@@ -832,7 +832,14 @@ void AutoInjectOnStartup()
         const InjectorPreset* pPreset = nullptr;
         if (!gDefaultPresetName.empty())
         {
-            pPreset = FindPresetByName(gDefaultPresetName);
+            for (const auto& p : presets)
+            {
+                if (_wcsicmp(p.name.c_str(), gDefaultPresetName.c_str()) == 0)
+                {
+                    pPreset = &p;
+                    break;
+                }
+            }
         }
         if (!pPreset)
         {
@@ -869,18 +876,6 @@ void AutoInjectOnStartup()
 }
 
 // Helpers for default preset handling and UI update
-static const InjectorPreset* FindPresetByName(const std::wstring& name)
-{
-    for (const auto& preset : presets)
-    {
-        if (_wcsicmp(preset.name.c_str(), name.c_str()) == 0)
-        {
-            return &preset;
-        }
-    }
-    return nullptr;
-}
-
 static void UpdatePresetListBox()
 {
     SendMessage(hPresetList, LB_RESETCONTENT, 0, 0);
@@ -888,7 +883,7 @@ static void UpdatePresetListBox()
     for (const auto& preset : presets)
     {
         std::wstring display = preset.name;
-        if (!gDefaultPresetName.empty() && FindPresetByName(gDefaultPresetName) == &preset)
+        if (!gDefaultPresetName.empty() && _wcsicmp(preset.name.c_str(), gDefaultPresetName.c_str()) == 0)
         {
             display += L"  (default)";
         }
