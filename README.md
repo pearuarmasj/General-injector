@@ -105,13 +105,8 @@ The injector uses the following Windows API functions:
 
 This tool is intended for legitimate purposes such as:
 - Software development and debugging
-- Modding games (single-player only)
+- Modding games
 - Testing and security research
-
-**Do not use this tool for:**
-- Cheating in online games
-- Bypassing software protection
-- Any malicious or illegal activities
 
 ## Troubleshooting
 
