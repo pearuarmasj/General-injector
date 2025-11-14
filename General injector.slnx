@@ -3,5 +3,5 @@
     <Platform Name="x64" />
     <Platform Name="x86" />
   </Configurations>
-  <Project Path="General injector.vcxproj" />
+  <Project Path="General injector.vcxproj" Id="bdc3a572-51d2-4222-b251-cedc7254fdbe" />
 </Solution>

@@ -8,6 +8,10 @@
 #define CONFIG_FILE L"injector_config.ini"
 #define MAX_PRESET_NAME 256
 
+// Timer for auto-refresh (every 2 seconds)
+static const UINT_PTR TIMER_ID_REFRESH = 1;
+static const UINT REFRESH_INTERVAL_MS = 2000;
+
 // Global Variables:
 HINSTANCE hInst;                                // current instance
 WCHAR szTitle[MAX_LOADSTRING];                  // The title bar text
@@ -34,12 +38,16 @@ struct InjectorPreset {
 
 std::vector<InjectorPreset> presets;
 
+// Keep track of default preset name (persisted in config)
+static std::wstring gDefaultPresetName;
+
 // Forward declarations of functions included in this code module:
 ATOM                MyRegisterClass(HINSTANCE hInstance);
 BOOL                InitInstance(HINSTANCE, int);
 LRESULT CALLBACK    WndProc(HWND, UINT, WPARAM, LPARAM);
 INT_PTR CALLBACK    About(HWND, UINT, WPARAM, LPARAM);
 void                CreateControls(HWND hWnd);
+BOOL                GetAutoInjectState();
 void                RefreshProcessList();
 void                BrowseDll();
 void                InjectDll();
@@ -51,6 +59,9 @@ void                SavePresetsToFile();
 DWORD               GetProcessIdByName(const WCHAR* processName);
 BOOL                InjectDllIntoProcess(DWORD processId, const WCHAR* dllPath);
 void                AutoInjectOnStartup();
+static void         UpdatePresetListBox();
+static void         SetDefaultPresetByIndex(int index);
+static bool         TryGetConfigPath(WCHAR* configPath, DWORD cchConfigPath);
 
 int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
                      _In_opt_ HINSTANCE hPrevInstance,
@@ -164,6 +175,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         CreateControls(hWnd);
         LoadPresetsFromFile();
         RefreshProcessList();
+        // Start auto-refresh timer
+        SetTimer(hWnd, TIMER_ID_REFRESH, REFRESH_INTERVAL_MS, NULL);
         AutoInjectOnStartup();
         break;
     case WM_COMMAND:
@@ -196,9 +209,31 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             case IDC_DELETE_PRESET_BTN:
                 DeletePreset();
                 break;
+            case IDC_AUTO_INJECT:
+                // Persist AutoInject checkbox state immediately
+                SavePresetsToFile();
+                break;
             default:
+                // Handle notifications (e.g., double-click in preset list)
+                if (LOWORD(wParam) == IDC_PRESET_LIST && HIWORD(wParam) == LBN_DBLCLK)
+                {
+                    int selIndex = (int)SendMessage(hPresetList, LB_GETCURSEL, 0, 0);
+                    if (selIndex != LB_ERR && selIndex < (int)presets.size())
+                    {
+                        SetDefaultPresetByIndex(selIndex);
+                        SavePresetsToFile();
+                        MessageBoxW(hWnd, L"Default preset set.", L"Info", MB_OK | MB_ICONINFORMATION);
+                    }
+                    return 0;
+                }
                 return DefWindowProc(hWnd, message, wParam, lParam);
             }
+        }
+        break;
+    case WM_TIMER:
+        if (wParam == TIMER_ID_REFRESH)
+        {
+            RefreshProcessList();
         }
         break;
     case WM_PAINT:
@@ -210,6 +245,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         }
         break;
     case WM_DESTROY:
+        // Stop timer
+        KillTimer(hWnd, TIMER_ID_REFRESH);
         PostQuitMessage(0);
         break;
     default:
@@ -311,6 +348,12 @@ void CreateControls(HWND hWnd)
     SendMessage(hDeletePresetBtn, WM_SETFONT, (WPARAM)hFont, TRUE);
     SendMessage(hPresetList, WM_SETFONT, (WPARAM)hFont, TRUE);
     SendMessage(hAutoInjectCheck, WM_SETFONT, (WPARAM)hFont, TRUE);
+}
+
+// Get the current auto-inject checkbox state
+BOOL GetAutoInjectState()
+{
+    return (SendMessage(hAutoInjectCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
 }
 
 // Refresh the process list
@@ -592,10 +635,15 @@ void SavePreset()
     preset.dllName = dllName;
 
     presets.push_back(preset);
+    // If no default has been set yet, make the first saved preset the default
+    if (gDefaultPresetName.empty())
+    {
+        gDefaultPresetName = preset.name;
+    }
     SavePresetsToFile();
 
     // Update preset list
-    SendMessageW(hPresetList, LB_ADDSTRING, 0, (LPARAM)presetName);
+    UpdatePresetListBox();
 
     MessageBoxW(NULL, L"Preset saved successfully!", L"Success", MB_OK | MB_ICONINFORMATION);
 }
@@ -652,12 +700,33 @@ void DeletePreset()
     if (selIndex >= (int)presets.size())
         return;
 
+    std::wstring removedName = presets[selIndex].name;
+
     presets.erase(presets.begin() + selIndex);
+    // If we deleted the default, clear default or move to first one if available
+    if (_wcsicmp(gDefaultPresetName.c_str(), removedName.c_str()) == 0)
+    {
+        if (!presets.empty())
+            gDefaultPresetName = presets.front().name;
+        else
+            gDefaultPresetName.clear();
+    }
+
     SavePresetsToFile();
 
-    SendMessage(hPresetList, LB_DELETESTRING, selIndex, 0);
+    UpdatePresetListBox();
 
     MessageBoxW(NULL, L"Preset deleted successfully!", L"Success", MB_OK | MB_ICONINFORMATION);
+}
+
+// Helper: get config path
+static bool TryGetConfigPath(WCHAR* configPath, DWORD cchConfigPath)
+{
+    if (cchConfigPath == 0) return false;
+    GetModuleFileNameW(NULL, configPath, cchConfigPath);
+    PathRemoveFileSpecW(configPath);
+    PathAppendW(configPath, CONFIG_FILE);
+    return true;
 }
 
 // Load presets from file
@@ -665,23 +734,39 @@ void LoadPresetsFromFile()
 {
     presets.clear();
     SendMessage(hPresetList, LB_RESETCONTENT, 0, 0);
+    gDefaultPresetName.clear();
 
     WCHAR configPath[MAX_PATH];
-    GetModuleFileNameW(NULL, configPath, MAX_PATH);
-    PathRemoveFileSpecW(configPath);
-    PathAppendW(configPath, CONFIG_FILE);
+    if (!TryGetConfigPath(configPath, MAX_PATH))
+        return;
 
     // Check if config file exists
     if (!PathFileExistsW(configPath))
         return;
 
-    // Read config file
+    // First load settings
+    WCHAR defaultName[MAX_PRESET_NAME] = { 0 };
+    GetPrivateProfileStringW(L"Settings", L"DefaultPreset", L"", defaultName, MAX_PRESET_NAME, configPath);
+    if (wcslen(defaultName) > 0)
+        gDefaultPresetName = defaultName;
+
+    int autoInject = GetPrivateProfileIntW(L"Settings", L"AutoInject", 0, configPath);
+    SendMessage(hAutoInjectCheck, BM_SETCHECK, autoInject ? BST_CHECKED : BST_UNCHECKED, 0);
+
+    // Read config file sections for presets
     WCHAR sectionNames[4096] = { 0 };
     GetPrivateProfileSectionNamesW(sectionNames, 4096, configPath);
 
     WCHAR* section = sectionNames;
     while (*section)
     {
+        // Skip the Settings section
+        if (_wcsicmp(section, L"Settings") == 0)
+        {
+            section += wcslen(section) + 1;
+            continue;
+        }
+
         InjectorPreset preset;
         preset.name = section;
 
@@ -695,20 +780,20 @@ void LoadPresetsFromFile()
         if (!preset.processName.empty() && !preset.dllName.empty())
         {
             presets.push_back(preset);
-            SendMessageW(hPresetList, LB_ADDSTRING, 0, (LPARAM)preset.name.c_str());
         }
 
         section += wcslen(section) + 1;
     }
+
+    UpdatePresetListBox();
 }
 
 // Save presets to file
 void SavePresetsToFile()
 {
     WCHAR configPath[MAX_PATH];
-    GetModuleFileNameW(NULL, configPath, MAX_PATH);
-    PathRemoveFileSpecW(configPath);
-    PathAppendW(configPath, CONFIG_FILE);
+    if (!TryGetConfigPath(configPath, MAX_PATH))
+        return;
 
     // Delete existing file
     DeleteFileW(configPath);
@@ -721,13 +806,20 @@ void SavePresetsToFile()
         WritePrivateProfileStringW(preset.name.c_str(), L"DllName", 
             preset.dllName.c_str(), configPath);
     }
+
+    // Persist settings (default preset + auto-inject)
+    WritePrivateProfileStringW(L"Settings", L"DefaultPreset", 
+        gDefaultPresetName.empty() ? L"" : gDefaultPresetName.c_str(), configPath);
+
+    BOOL autoInject = GetAutoInjectState();
+    WritePrivateProfileStringW(L"Settings", L"AutoInject", autoInject ? L"1" : L"0", configPath);
 }
 
 // Auto-inject on startup
 void AutoInjectOnStartup()
 {
-    // Check if auto-inject is enabled
-    BOOL autoInject = (SendMessage(hAutoInjectCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    // Check if auto-inject is enabled (state loaded from config in LoadPresetsFromFile)
+    BOOL autoInject = GetAutoInjectState();
     
     // For initial startup, check if there are any presets
     if (presets.empty())
@@ -736,8 +828,25 @@ void AutoInjectOnStartup()
     // If there's only one preset or auto-inject is checked, try to inject
     if (autoInject && presets.size() > 0)
     {
-        // Try the first preset
-        const InjectorPreset& preset = presets[0];
+        // Prefer default preset if set, otherwise first
+        const InjectorPreset* pPreset = nullptr;
+        if (!gDefaultPresetName.empty())
+        {
+            for (const auto& p : presets)
+            {
+                if (_wcsicmp(p.name.c_str(), gDefaultPresetName.c_str()) == 0)
+                {
+                    pPreset = &p;
+                    break;
+                }
+            }
+        }
+        if (!pPreset)
+        {
+            pPreset = &presets[0];
+        }
+
+        const InjectorPreset& preset = *pPreset;
         
         // Try to find the process
         DWORD processId = GetProcessIdByName(preset.processName.c_str());
@@ -764,4 +873,27 @@ void AutoInjectOnStartup()
             }
         }
     }
+}
+
+// Helpers for default preset handling and UI update
+static void UpdatePresetListBox()
+{
+    SendMessage(hPresetList, LB_RESETCONTENT, 0, 0);
+
+    for (const auto& preset : presets)
+    {
+        std::wstring display = preset.name;
+        if (!gDefaultPresetName.empty() && _wcsicmp(preset.name.c_str(), gDefaultPresetName.c_str()) == 0)
+        {
+            display += L"  (default)";
+        }
+        SendMessageW(hPresetList, LB_ADDSTRING, 0, (LPARAM)display.c_str());
+    }
+}
+
+static void SetDefaultPresetByIndex(int index)
+{
+    if (index < 0 || index >= (int)presets.size()) return;
+    gDefaultPresetName = presets[index].name;
+    UpdatePresetListBox();
 }
