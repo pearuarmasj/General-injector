@@ -47,6 +47,7 @@ BOOL                InitInstance(HINSTANCE, int);
 LRESULT CALLBACK    WndProc(HWND, UINT, WPARAM, LPARAM);
 INT_PTR CALLBACK    About(HWND, UINT, WPARAM, LPARAM);
 void                CreateControls(HWND hWnd);
+BOOL                GetAutoInjectState();
 void                RefreshProcessList();
 void                BrowseDll();
 void                InjectDll();
@@ -347,6 +348,12 @@ void CreateControls(HWND hWnd)
     SendMessage(hDeletePresetBtn, WM_SETFONT, (WPARAM)hFont, TRUE);
     SendMessage(hPresetList, WM_SETFONT, (WPARAM)hFont, TRUE);
     SendMessage(hAutoInjectCheck, WM_SETFONT, (WPARAM)hFont, TRUE);
+}
+
+// Get the current auto-inject checkbox state
+BOOL GetAutoInjectState()
+{
+    return (SendMessage(hAutoInjectCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
 }
 
 // Refresh the process list
@@ -804,7 +811,7 @@ void SavePresetsToFile()
     WritePrivateProfileStringW(L"Settings", L"DefaultPreset", 
         gDefaultPresetName.empty() ? L"" : gDefaultPresetName.c_str(), configPath);
 
-    BOOL autoInject = (SendMessage(hAutoInjectCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    BOOL autoInject = GetAutoInjectState();
     WritePrivateProfileStringW(L"Settings", L"AutoInject", autoInject ? L"1" : L"0", configPath);
 }
 
@@ -812,7 +819,7 @@ void SavePresetsToFile()
 void AutoInjectOnStartup()
 {
     // Check if auto-inject is enabled (state loaded from config in LoadPresetsFromFile)
-    BOOL autoInject = (SendMessage(hAutoInjectCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    BOOL autoInject = GetAutoInjectState();
     
     // For initial startup, check if there are any presets
     if (presets.empty())
