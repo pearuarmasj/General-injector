@@ -722,7 +722,7 @@ void DeletePreset()
 // Helper: get config path
 static bool TryGetConfigPath(WCHAR* configPath, DWORD cchConfigPath)
 {
-    if (!configPath || cchConfigPath == 0) return false;
+    if (cchConfigPath == 0) return false;
     GetModuleFileNameW(NULL, configPath, cchConfigPath);
     PathRemoveFileSpecW(configPath);
     PathAppendW(configPath, CONFIG_FILE);
